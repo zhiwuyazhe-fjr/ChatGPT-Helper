@@ -626,40 +626,31 @@ export const PromptsFeature = {
         }
     },
 
-    // 统一插入入口：面板点击、/ 快速菜单共用
-    // options.replaceComposer 为 true 时（快速菜单），整体替换输入框中的 "/关键词"
-    usePrompt(prompt, options = {}) {
+    usePrompt(prompt, { editor } = {}) {
         if (!prompt) return;
+        const insert = (content, replace) => {
+            const inserted = this.promptQuickMenu.applyPrompt(content, editor, replace);
+            if (inserted) this.trackPromptUsage(prompt.id);
+            this.showToast(this.t(inserted ? 'inserted' : 'operationFailed'));
+        };
         const variables = extractPromptVariables(prompt.content);
-        if (variables.length > 0) {
-            // 变量对话框期间输入框里还留着 "//关键词"：
-            // 先清掉触发文本，避免用户此时直接点发送把触发词原样发出去
-            if (options.replaceComposer && this.promptQuickMenu) {
-                try {
-                    this.promptQuickMenu.replaceComposerText('');
-                } catch (e) {
-                    // ignore
-                }
+        if (variables.length === 0) {
+            insert(prompt.content, Boolean(editor));
+            return;
+        }
+        const path = location.pathname;
+        const main = this.adapter.getChatContainer();
+        if (editor && !this.promptQuickMenu.applyPrompt('', editor)) {
+            this.showToast(this.t('operationFailed'));
+            return;
+        }
+        this.showPromptVariablesDialog(prompt, variables, content => {
+            if (path !== location.pathname || main !== this.adapter.getChatContainer()) {
+                this.showToast(this.t('operationFailed'));
+                return;
             }
-            this.showPromptVariablesDialog(prompt, variables, (content) => {
-                this.trackPromptUsage(prompt.id);
-                this.applyPromptToComposer(content, options);
-            });
-        } else {
-            this.trackPromptUsage(prompt.id);
-            this.applyPromptToComposer(prompt.content, options);
-        }
-    },
-
-    applyPromptToComposer(content, options = {}) {
-        let inserted = false;
-        if (options.replaceComposer && this.promptQuickMenu) {
-            inserted = this.promptQuickMenu.replaceComposerText(content);
-        }
-        if (!inserted) {
-            inserted = this.adapter.insertPrompt(content);
-        }
-        this.showToast(inserted ? this.t('inserted') : this.t('operationFailed'));
+            insert(content, false);
+        });
     },
 
     showPromptVariablesDialog(prompt, variables, onConfirm) {

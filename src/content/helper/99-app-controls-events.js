@@ -1,5 +1,7 @@
-import { COLLAPSED_BUTTON_DEFS, DEFAULT_COLLAPSED_BUTTONS_ORDER, createCollapsedButtonIconNode, createElement, createHelperLogoNode, createSvgIconNode, setButtonIcon } from './10-base.js';
+import { COLLAPSED_BUTTON_DEFS, createCollapsedButtonIconNode, createElement, createHelperLogoNode, createSvgIconNode } from './10-base.js';
 import { RuntimeScope, isHelperMutation, isInEditor } from './15-runtime.js';
+import { bindQuickBubble } from './54-quick-bubble.js';
+import { CHAT_MESSAGE_SELECTOR } from './80-chatgpt-adapter.js';
 // Chrome Extension Content Script - ChatGPT Helper App Controls And Events
 
 
@@ -10,31 +12,9 @@ export const ControlsFeature = {
         this.panel.classList.toggle('collapsed', this.isCollapsed);
         this.updateCollapseButtonState();
 
-        // 折叠按钮已移除，只保留侧边栏按钮
-
-        // 更新侧边按钮组显示和位置
-        const quickButtons = document.getElementById('chatgpt-helper-quick-buttons');
-        if (quickButtons) {
-            if (this.isCollapsed) {
-                quickButtons.classList.remove('hidden');
-                quickButtons.classList.add('collapsed');
-                quickButtons.style.right = '8px';
-                quickButtons.style.display = 'flex';
-            } else {
-                quickButtons.classList.add('hidden');
-                quickButtons.classList.remove('collapsed');
-                quickButtons.style.right = `${this.settings.panelWidth + 20}px`;
-                quickButtons.style.display = 'none';
-            }
-        } else {
-            // 如果按钮组不存在，重新创建
-            this.createCollapsedButtons();
-        }
-
-        // 更新布局
-        if (this.updateLayout) {
-            this.updateLayout();
-        }
+        if (!this.quickButtonsGroup?.isConnected) this.createCollapsedButtons();
+        this.quickButtonsGroup.classList.toggle('hidden', !this.isCollapsed);
+        this.updateLayout?.();
 
         // 更新设置
         if (options.persist !== false) {
@@ -44,41 +24,13 @@ export const ControlsFeature = {
     },
 
     createCollapsedButtons() {
-        this.quickButtonsCleanup?.();
-        // 移除已存在的按钮组
-        const existing = document.getElementById('chatgpt-helper-quick-buttons');
-        if (existing) existing.remove();
-
-        // 创建侧边按钮组
-        const btnGroup = createElement('div', {
+        document.getElementById('chatgpt-helper-quick-buttons')?.remove();
+        const btnGroup = this.quickButtonsGroup = createElement('div', {
             id: 'chatgpt-helper-quick-buttons',
-            className: 'chatgpt-helper-quick-buttons' + (this.isCollapsed ? ' collapsed' : ' hidden')
+            className: 'chatgpt-helper-quick-buttons' + (this.isCollapsed ? '' : ' hidden')
         });
 
-        // 设置初始位置和显示状态
-        if (this.isCollapsed) {
-            btnGroup.style.right = '8px';
-            btnGroup.style.display = 'flex';
-            btnGroup.classList.remove('hidden');
-            btnGroup.classList.add('collapsed');
-        } else {
-            btnGroup.style.right = `${this.settings.panelWidth + 20}px`;
-            btnGroup.style.display = 'none';
-            btnGroup.classList.add('hidden');
-            btnGroup.classList.remove('collapsed');
-        }
-
-        const savedOrder = Array.isArray(this.settings.collapsedButtonsOrder)
-            ? this.settings.collapsedButtonsOrder
-            : [];
-        const orderedIds = Array.from(new Set(savedOrder
-            .map(item => item?.id)
-            .filter(id => COLLAPSED_BUTTON_DEFS[id])));
-        DEFAULT_COLLAPSED_BUTTONS_ORDER.forEach((item) => {
-            if (!orderedIds.includes(item.id)) orderedIds.push(item.id);
-        });
-        const btnOrder = orderedIds.map(id => ({ id, enabled: true }));
-        const quickButtons = {};
+        const btnOrder = this.settings.collapsedButtonsOrder;
 
         btnOrder.forEach((btnConfig, index) => {
             const def = COLLAPSED_BUTTON_DEFS[btnConfig.id];
@@ -177,26 +129,11 @@ export const ControlsFeature = {
 
                     // 执行对应的操作
                     try {
-                        if (btnId === 'scrollTop') {
-                                self.scrollToTop();
-                        } else if (btnId === 'scrollBottom') {
-                                self.scrollToBottom();
-                        } else if (btnId === 'panel') {
-                                self.toggleCollapse();
-                        } else if (btnId === 'anchor') {
-                                self.handleAnchorClick();
-                        } else if (btnId === 'theme') {
-                                self.toggleTheme(e);
-                            // 更新图标
-                            setTimeout(() => {
-                                const isDark = document.body.dataset.ghMode === 'dark' ||
-                                    document.documentElement.getAttribute('data-gh-mode') === 'dark';
-                                setButtonIcon(btn, isDark ? 'moon' : 'sun', {
-                                    size: 18,
-                                    className: 'chatgpt-helper-quick-btn-icon'
-                                });
-                            }, 200);
-                        }
+                        if (btnId === 'scrollTop') self.scrollToTop();
+                        else if (btnId === 'scrollBottom') self.scrollToBottom();
+                        else if (btnId === 'panel') self.toggleCollapse();
+                        else if (btnId === 'anchor') self.handleAnchorClick();
+                        else if (btnId === 'theme') self.toggleTheme(e);
                     } catch (error) {
                         console.error('[ChatGPT Helper] 按钮操作失败:', btnId, error, error.stack);
                         self.showToast(`${self.t('operationFailed')}: ${error.message}`);
@@ -214,18 +151,8 @@ export const ControlsFeature = {
                     } else {
                         btn.title = self.t('returnPreviousPosition');
                     }
-                } else if (btnConfig.id === 'theme') {
-                    // 根据当前主题设置图标
-                    const isDark = document.body.dataset.ghMode === 'dark' ||
-                        document.documentElement.getAttribute('data-gh-mode') === 'dark' ||
-                        /\bdark\b/i.test(document.body.className);
-                    setButtonIcon(btn, isDark ? 'moon' : 'sun', {
-                        size: 18,
-                        className: 'chatgpt-helper-quick-btn-icon'
-                    });
                 }
 
-                quickButtons[btnConfig.id] = btn;
                 btnGroup.appendChild(btn);
             }
         });
@@ -241,85 +168,15 @@ export const ControlsFeature = {
             id: 'quick-btn-bubble', className: 'chatgpt-helper-quick-bubble', type: 'button',
             title: this.t('expandQuickButtons'), 'aria-label': this.t('expandQuickButtons')
         });
-        bubble.appendChild(createHelperLogoNode({ size: 30 }));
+        bubble.appendChild(createHelperLogoNode({ size: 34 }));
         btnGroup.appendChild(bubble);
         document.body.appendChild(btnGroup);
 
-        const positionBubble = (dock = false) => {
-            if (!this.quickButtonsMinimized) return;
-            const rect = btnGroup.getBoundingClientRect();
-            const width = rect.width || 54, height = rect.height || 54;
-            const point = this.quickBubblePosition || { x: window.innerWidth - width - 8, y: (window.innerHeight - height) / 2 };
-            const edgeInset = Math.min(8, Math.max(0, (window.innerWidth - width) / 2));
-            this.quickBubblePosition = {
-                x: dock ? (this.quickBubbleEdge === 'left' ? edgeInset : Math.max(edgeInset, window.innerWidth - width - edgeInset))
-                    : Math.max(0, Math.min(point.x, window.innerWidth - width)),
-                y: Math.max(0, Math.min(point.y, window.innerHeight - height))
-            };
-            btnGroup.style.left = `${this.quickBubblePosition.x}px`;
-            btnGroup.style.top = `${this.quickBubblePosition.y}px`;
-        };
-        const setMinimized = minimized => {
-            this.quickButtonsMinimized = minimized;
-            btnGroup.classList.toggle('minimized', minimized);
-            if (minimized) positionBubble(true);
-            else {
-                btnGroup.style.removeProperty('left');
-                btnGroup.style.removeProperty('top');
-            }
-        };
-        minimize.addEventListener('click', () => {
-            setMinimized(true);
-            bubble.focus();
+        bindQuickBubble(btnGroup, bubble, minimize, this.settings.quickButtonsState, state => {
+            this.settings.quickButtonsState = state;
+            this.saveSettings();
         });
-        let drag = null;
-        let suppressClick = false;
-        bubble.addEventListener('pointerdown', event => {
-            if (event.button !== 0) return;
-            const rect = btnGroup.getBoundingClientRect();
-            drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: rect.left, top: rect.top, moved: false };
-            suppressClick = false;
-            btnGroup.classList.add('bubble-dragging');
-            bubble.setPointerCapture(event.pointerId);
-        });
-        bubble.addEventListener('pointermove', event => {
-            if (!drag || event.pointerId !== drag.id) return;
-            const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
-            if (!drag.moved && Math.hypot(dx, dy) < 5) return;
-            drag.moved = true;
-            bubble.classList.add('dragging');
-            this.quickBubblePosition = { x: drag.left + dx, y: drag.top + dy };
-            positionBubble();
-        });
-        const finishDrag = event => {
-            if (!drag || event.pointerId !== drag.id) return;
-            suppressClick = drag.moved;
-            if (drag.moved) {
-                const rect = btnGroup.getBoundingClientRect();
-                this.quickBubbleEdge = rect.left + rect.width / 2 < window.innerWidth / 2 ? 'left' : 'right';
-            }
-            drag = null;
-            bubble.classList.remove('dragging');
-            btnGroup.classList.remove('bubble-dragging');
-            if (suppressClick) positionBubble(true);
-        };
-        bubble.addEventListener('pointerup', finishDrag);
-        bubble.addEventListener('pointercancel', finishDrag);
-        bubble.addEventListener('lostpointercapture', finishDrag);
-        bubble.addEventListener('click', () => {
-            if (suppressClick) { suppressClick = false; return; }
-            setMinimized(false);
-            minimize.focus();
-        });
-        const onResize = () => positionBubble(!drag);
-        window.addEventListener('resize', onResize);
-        this.quickButtonsCleanup = () => window.removeEventListener('resize', onResize);
-        if (!this.quickButtonsScopeBound && this.scope) {
-            this.quickButtonsScopeBound = true;
-            this.scope.cleanups.push(() => this.quickButtonsCleanup?.());
-        }
-        setMinimized(Boolean(this.quickButtonsMinimized));
-        this.quickButtons = quickButtons;
+        this.updateThemeButtons();
     },
 
     scrollToTop() {
@@ -502,21 +359,29 @@ export const ControlsFeature = {
         const scope = this.pageScope = new RuntimeScope();
         let lastPath = location.pathname;
         let lastMain = this.adapter.getChatContainer();
+        const watchVisibility = () => {
+            visibilityObserver.disconnect();
+            for (let node = lastMain; node && node !== document.body; node = node.parentElement) {
+                visibilityObserver.observe(node, { attributes: true, attributeFilter: ['class', 'style'] });
+            }
+        };
         const refreshHost = () => {
             const routeChanged = lastPath !== location.pathname;
             lastPath = location.pathname;
             const currentMain = this.adapter.getChatContainer();
             const pageChanged = currentMain !== lastMain;
             lastMain = currentMain;
-            this.adapter.findTextarea();
+            if (!routeChanged && !pageChanged) return;
+            if (pageChanged) watchVisibility();
             this.updateLayout();
             this.queueThemeHostRefresh();
-            if (!routeChanged && !pageChanged) return;
             if (this.outlineIndex && (this.outlineIndex.path !== lastPath || this.outlineIndex.main !== currentMain)) {
                 this.outlineIndex.controller.abort();
                 this.outlineIndex = null;
             }
-            this.messageSelectManager.refreshContext();
+            this.promptQuickMenu.resetContext();
+            this.messageSelectManager.refreshContext(currentMain);
+            this.copyManager.refreshContext(currentMain);
             this.exporterController?.contextChanged();
             this.scrollManager.cancel();
             if (routeChanged) {
@@ -535,19 +400,35 @@ export const ControlsFeature = {
             }
         };
         const schedule = () => scope.schedule('host', refreshHost, 120);
-        scope.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-app-shell-active-page'] }, mutations => {
+        const visibilityObserver = new MutationObserver(schedule);
+        scope.cleanups.push(() => visibilityObserver.disconnect());
+        watchVisibility();
+        const mainSelector = 'main, [role="main"]';
+        scope.observe(document.body, {
+            childList: true, subtree: true, attributes: true,
+            attributeFilter: ['data-app-shell-active-page', 'hidden']
+        }, mutations => {
             if (lastPath !== location.pathname || mutations.some(mutation => {
-                if (isInEditor(mutation.target)) return false;
-                if (mutation.type === 'attributes') return true;
-                if (isHelperMutation(mutation)) return false;
-                // Token streaming belongs to OutlineManager, not host layout/theme refresh.
-                const target = mutation.target.nodeType === 1 ? mutation.target : mutation.target.parentElement;
-                return !target?.closest('[data-message-author-role], [data-content-search-unit-key], [data-chatgpt-search-unit-key], [data-chatgpt-selection-message-id]');
+                const { target } = mutation;
+                if (isHelperMutation(mutation) || isInEditor(target)) return false;
+                if (mutation.type === 'attributes') {
+                    return mutation.attributeName === 'data-app-shell-active-page' || target.contains(lastMain) ||
+                        target.matches(mainSelector) || Boolean(target.querySelector(mainSelector));
+                }
+                if (target.closest(CHAT_MESSAGE_SELECTOR)) return false;
+                const hasMain = node => node.nodeType === 1 && (node.matches(mainSelector) || node.querySelector(mainSelector));
+                return Array.from(mutation.addedNodes).some(hasMain) || Array.from(mutation.removedNodes).some(hasMain);
             })) schedule();
         });
         scope.listen(window, 'popstate', schedule);
         // Navigation API also covers pushState without replacing the site's history methods.
         if (window.navigation) scope.listen(window.navigation, 'navigatesuccess', schedule);
-        scope.listen(window, 'resize', schedule, { passive: true });
+        scope.listen(window, 'resize', () => {
+            scope.schedule('resize', () => {
+                this.updateLayout();
+                this.queueThemeHostRefresh();
+            }, 120);
+            schedule();
+        }, { passive: true });
     }
 };

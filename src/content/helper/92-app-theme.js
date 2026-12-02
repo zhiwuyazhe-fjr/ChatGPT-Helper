@@ -1,4 +1,4 @@
-import { AUTHOR_GITHUB_URL, DEFAULT_THEME_CONFIG, EXTENSION_VERSION, ISSUE_URL, REPO_URL, THEME_BACKGROUND_ALLOWED_TYPES, THEME_BACKGROUND_MAX_SIZE, THEME_HOST_ATTRS, THEME_PRESETS, buildThemeSurfaceVars, clampNumber, createElement, createHelperLogoNode, createSvgIconNode, getExtensionManifestMeta, getExtensionRuntime, getThemePresetByKey, normalizeThemeConfig, openExternalLink, setButtonIcon } from './10-base.js';
+import { AUTHOR_GITHUB_URL, DEFAULT_THEME_CONFIG, EXTENSION_VERSION, ISSUE_URL, REPO_URL, THEME_BACKGROUND_ALLOWED_TYPES, THEME_BACKGROUND_MAX_SIZE, THEME_PRESETS, buildThemeSurfaceVars, clampNumber, createElement, createHelperLogoNode, createSvgIconNode, getExtensionManifestMeta, getExtensionRuntime, getThemePresetByKey, normalizeThemeConfig, openExternalLink, setButtonIcon } from './10-base.js';
 import { THEME_RUNTIME_CSS } from './21-theme-runtime.js';
 import { isInEditor } from './15-runtime.js';
 // Chrome Extension Content Script - ChatGPT Helper App Theme
@@ -134,11 +134,11 @@ export const ThemeFeature = {
         this.syncNativeThemeScopes(mode);
     },
 
-    syncNativeThemeScopes(mode = this.currentEffectiveTheme) {
+    syncNativeThemeScopes(mode = this.currentEffectiveTheme, main = this.adapter.getChatContainer()) {
         // The current ChatGPT renderer owns its own palette below html. Updating
         // html alone leaves DIL text and writing blocks in the previous mode.
         const scopes = new Set();
-        this.adapter?.getChatContainer?.()?.querySelectorAll('[data-dil-message-id], [data-oai-writing-block-surface]').forEach(content => {
+        main?.querySelectorAll('[data-dil-message-id], [data-oai-writing-block-surface]').forEach(content => {
             if (isInEditor(content)) return;
             const scope = content.closest('[data-theme]');
             if (scope && scope !== document.documentElement && scope !== document.body) scopes.add(scope);
@@ -216,14 +216,15 @@ export const ThemeFeature = {
     },
 
     clearThemeHostMarks() {
-        const attrs = [...THEME_HOST_ATTRS, 'data-gh-theme-host-clear'];
-        for (const attr of attrs) {
-            document.querySelectorAll(`[${attr}]`).forEach(node => node.removeAttribute(attr));
+        for (const [node, attrs] of this.themeHostMarks ?? []) {
+            for (const attr of attrs) node.removeAttribute(attr);
         }
+        this.themeHostMarks = null;
     },
 
     refreshThemeHostTargets() {
-        this.syncNativeThemeScopes();
+        const main = this.adapter.getChatContainer();
+        this.syncNativeThemeScopes(this.currentEffectiveTheme, main);
         const targets = new Map();
         const mark = (element, attr) => {
             if (!(element instanceof HTMLElement)) return;
@@ -233,10 +234,10 @@ export const ThemeFeature = {
         const clearPath = (element, stop = document.body) => {
             if (isInEditor(element)) return;
             for (let current = element; current && current !== stop; current = current.parentElement) {
+                if (targets.get(current)?.has('data-gh-theme-host-clear')) break;
                 mark(current, 'data-gh-theme-host-clear');
             }
         };
-        const main = this.adapter?.getChatContainer?.();
         mark(main, 'data-gh-theme-host-main');
         mark(main, 'data-gh-theme-host-chat-list');
         clearPath(main);
@@ -247,7 +248,7 @@ export const ThemeFeature = {
         });
         // Clear only message ancestors. Rich cards, code blocks, menus and message
         // bubbles retain their own backgrounds, even as the site adds new wrappers.
-        const messages = this.adapter?.getChatMessages?.() || [];
+        const messages = this.adapter.getChatMessages(main);
         messages.forEach(message => {
             clearPath(message.parentElement, main);
         });
@@ -261,8 +262,7 @@ export const ThemeFeature = {
         }
         this.themeHostLastFoundShell = Boolean(sidebar);
 
-        this.adapter?.findTextarea?.();
-        const input = this.adapter?.textarea;
+        const input = this.adapter.findTextarea(main);
         const composer = input?.closest('[data-composer-body], form, [data-testid="composer"]');
         const surface = input?.closest('[data-composer-surface-variant], [data-composer-surface], [class*="bg-token"][class*="rounded"], [class*="bg-token"][class*="superellipse"]')
             || composer?.querySelector('[class*="bg-token"][class*="rounded"], [class*="bg-token"][class*="superellipse"]')
@@ -281,16 +281,18 @@ export const ThemeFeature = {
             }
         }
         // Diff role marks rather than remove/re-add all attributes every update.
-        for (const attr of [...THEME_HOST_ATTRS, 'data-gh-theme-host-clear']) {
-            document.querySelectorAll(`[${attr}]`).forEach(node => {
-                if (!targets.get(node)?.has(attr) && !isInEditor(node)) node.removeAttribute(attr);
-            });
+        for (const [node, attrs] of this.themeHostMarks ?? []) {
+            const next = targets.get(node);
+            for (const attr of attrs) {
+                if (!next?.has(attr)) node.removeAttribute(attr);
+            }
         }
         for (const [node, attrs] of targets) {
             for (const attr of attrs) {
                 if (node.getAttribute(attr) !== 'true') node.setAttribute(attr, 'true');
             }
         }
+        this.themeHostMarks = targets;
         if (this.isBackgroundEnabled()) {
             if (sidebar) this.ensureThemeGlassLayer(sidebar, 'sidebar');
             if (surface) this.ensureThemeGlassLayer(surface, 'composer');

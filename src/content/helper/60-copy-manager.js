@@ -1,6 +1,6 @@
-import { copyTextToClipboard, createSvgIconNode, setButtonIcon } from './10-base.js';
+import { copyTextToClipboard, createElement, createSvgIconNode, setButtonIcon } from './10-base.js';
 import { FORMULA_SELECTOR, readFormulaSource, formatFormula } from './58-formula-source.js';
-import { isInEditor } from './15-runtime.js';
+import { RuntimeScope, isHelperMutation, isInEditor } from './15-runtime.js';
 // Chrome Extension Content Script - ChatGPT Helper Copy Manager
 
 
@@ -55,14 +55,17 @@ function getTableCellMarkdown(cell) {
  * 负责公式双击复制、表格 Markdown 复制等功能
  */
 class CopyManager {
-    constructor(settings, showToastFunc, i18n) {
+    constructor(settings, showToastFunc, i18n, adapter) {
         this.settings = settings;
         this.showToast = showToastFunc || (() => { });
         this.t = i18n || ((key) => key);
         this.formulaCopyInitialized = false;
         this.tableCopyInitialized = false;
         this.formulaDblClickHandler = null;
-        this.tableObserver = null;
+        this.adapter = adapter;
+        this.tableScope = null;
+        this.tableMain = null;
+        this.tableButtons = new Map();
     }
 
     // ==================== Formula Copy ====================
@@ -138,172 +141,89 @@ class CopyManager {
     initTableCopy() {
         if (this.tableCopyInitialized) return;
         this.tableCopyInitialized = true;
+        this.refreshContext();
+    }
 
-        // 注入 CSS
-        const styleId = 'chatgpt-helper-table-copy-style';
-        if (!document.getElementById(styleId)) {
-            const style = document.createElement('style');
-            style.id = styleId;
-            style.textContent = `
-                .chatgpt-helper-table-copy-btn {
-                    position: absolute;
-                    top: 4px;
-                    right: 4px;
-                    width: 28px;
-                    height: 28px;
-                    border: none;
-                    border-radius: 6px;
-                    background: var(--gh-bg-secondary, rgba(255,255,255,0.9));
-                    color: var(--gh-text, #374151);
-                    cursor: pointer;
-                    font-size: 14px;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    opacity: 0.7;
-                    transition: opacity 0.2s, background 0.2s, transform 0.2s;
-                    z-index: 10;
-                    box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+    refreshContext(main = this.adapter.getChatContainer()) {
+        if (!this.tableCopyInitialized || main === this.tableMain) return;
+        this.releaseTableControls();
+        if (!main) return;
+        const scope = this.tableScope = new RuntimeScope();
+        this.tableMain = main;
+        main.querySelectorAll('table').forEach(table => this.injectTableButton(table));
+        scope.observe(main, { childList: true, subtree: true }, records => {
+            let reconcile = false;
+            const tables = new Set();
+            for (const record of records) {
+                if (isInEditor(record.target) || isHelperMutation(record)) continue;
+                for (const node of record.addedNodes) {
+                    if (node.nodeType !== 1 || isInEditor(node)) continue;
+                    if (node.matches('table')) tables.add(node);
+                    node.querySelectorAll('table').forEach(table => tables.add(table));
                 }
-                .chatgpt-helper-table-container:hover .chatgpt-helper-table-copy-btn,
-                table:hover .chatgpt-helper-table-copy-btn {
-                    opacity: 1;
+                if (!reconcile) {
+                    reconcile = Array.from(record.removedNodes).some(node => node.nodeType === 1 &&
+                        (node.matches('table, .chatgpt-helper-table-copy-btn') || node.querySelector('table')));
                 }
-                .chatgpt-helper-table-copy-btn:hover {
-                    background: var(--gh-primary, #10a37f);
-                    color: white;
-                    transform: scale(1.1);
+            }
+            if (reconcile) {
+                for (const [table, button] of this.tableButtons) {
+                    if (main.contains(table) && table.nextElementSibling === button) continue;
+                    this.tableButtons.delete(table);
+                    button.remove();
+                    tables.add(table);
                 }
-                .chatgpt-helper-table-container {
-                    position: relative;
-                }
-            `;
-            document.head.appendChild(style);
-        }
-
-        // 使用 MutationObserver 监听新表格
-        this.tableObserver = new MutationObserver((mutations) => {
-            mutations.forEach((mutation) => {
-                if (isInEditor(mutation.target)) return;
-                mutation.addedNodes.forEach((node) => {
-                    if (node.nodeType === Node.ELEMENT_NODE && !isInEditor(node)) {
-                        // 检查新添加的节点是否是表格
-                        if (node.tagName === 'TABLE') {
-                            this.injectTableButton(node);
-                        }
-                        // 检查新添加的节点内是否包含表格
-                        const tables = node.querySelectorAll && node.querySelectorAll('table');
-                        if (tables) {
-                            tables.forEach(table => this.injectTableButton(table));
-                        }
-                    }
-                });
-            });
-        });
-
-        this.tableObserver.observe(document.body, {
-            childList: true,
-            subtree: true
-        });
-
-        // 初始化已存在的表格
-        document.querySelectorAll('table').forEach(table => {
-            this.injectTableButton(table);
+            }
+            tables.forEach(table => this.injectTableButton(table));
         });
     }
 
-    /**
-     * 为表格注入复制按钮
-     */
     injectTableButton(table) {
-        if (!table.isConnected || isInEditor(table)) return;
-        // 用 dataset 标记去重而不是 Set 存元素引用：
-        // Set 会永久持有已脱离 DOM 的表格（及其整个子树），会话切换后内存持续增长
-        if (table.dataset && table.dataset.ghTableBtn === '1') return;
-        if (table.dataset) table.dataset.ghTableBtn = '1';
+        if (!this.tableMain.contains(table) || isInEditor(table) || this.tableButtons.has(table)) return;
 
-        try {
-            // 找到表格容器
-            let container = table.parentElement;
-            if (!container) return;
-
-            // 确保容器有相对定位
-            if (getComputedStyle(container).position === 'static') {
-                container.style.position = 'relative';
+        const label = this.t('copyAsMarkdown');
+        const button = createElement('button', {
+            className: 'chatgpt-helper-table-copy-btn', type: 'button',
+            title: label, 'aria-label': label, 'data-gh-owned': 'table-copy'
+        });
+        button.appendChild(createSvgIconNode('list', { size: 14 }));
+        const scope = this.tableScope;
+        button.addEventListener('click', async event => {
+            event.stopPropagation();
+            if (!this.adapter.getChatContainer()?.contains(table)) return;
+            const markdown = this.tableToMarkdown(table);
+            const copied = Boolean(markdown) && await copyTextToClipboard(markdown);
+            if (scope.disposed || !button.isConnected) return;
+            this.showToast(this.t(copied ? 'tableCopied' : 'copyFailed'));
+            if (copied) {
+                setButtonIcon(button, 'check', { size: 14 });
+                scope.schedule(button, () => setButtonIcon(button, 'list', { size: 14 }), 1000);
             }
-            container.classList.add('chatgpt-helper-table-container');
-
-            // 检查是否已有按钮
-            if (container.querySelector('.chatgpt-helper-table-copy-btn')) return;
-
-            const btn = document.createElement('button');
-            btn.className = 'chatgpt-helper-table-copy-btn';
-            btn.appendChild(createSvgIconNode('list', { size: 14 }));
-            btn.title = this.t('copyAsMarkdown');
-
-            btn.addEventListener('mouseenter', () => {
-                btn.style.opacity = '1';
-            });
-            btn.addEventListener('mouseleave', () => {
-                btn.style.opacity = '0.7';
-            });
-
-            btn.addEventListener('click', (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-
-                const markdown = this.tableToMarkdown(table);
-                navigator.clipboard
-                    .writeText(markdown)
-                    .then(() => {
-                        this.showToast(this.t('tableCopied'));
-                        setButtonIcon(btn, 'check', { size: 14 });
-                        setTimeout(() => {
-                            setButtonIcon(btn, 'list', { size: 14 });
-                        }, 1000);
-                    })
-                    .catch((err) => {
-                        console.error('[TableCopy] Copy failed:', err);
-                        this.showToast(this.t('copyFailed'));
-                    });
-            });
-
-            container.appendChild(btn);
-        } catch (err) {
-            console.error('[TableCopy] Error injecting button:', err);
-        }
+        });
+        table.after(button);
+        this.tableButtons.set(table, button);
     }
 
     /**
      * 表格转 Markdown
      */
     tableToMarkdown(table) {
-        const rows = table.querySelectorAll('tr');
-        if (rows.length === 0) return '';
-
         const lines = [];
-        let headerProcessed = false;
-
-        rows.forEach((row, rowIndex) => {
-            const cells = row.querySelectorAll('th, td');
-            if (cells.length === 0) return;
-
+        for (const row of table.rows) {
+            const { cells } = row;
+            if (cells.length === 0) continue;
             const cellTexts = Array.from(cells, getTableCellMarkdown);
             lines.push('| ' + cellTexts.join(' | ') + ' |');
-
-            // 处理表头分隔符
-            if (!headerProcessed && (row.querySelector('th') || rowIndex === 0)) {
+            if (lines.length === 1) {
                 const alignments = Array.from(cells).map((cell) => {
-                    const style = getComputedStyle(cell);
-                    const textAlign = style.textAlign;
+                    const { textAlign, direction } = getComputedStyle(cell);
                     if (textAlign === 'center') return ':---:';
-                    if (textAlign === 'right') return '---:';
+                    if (textAlign === 'right' || textAlign === (direction === 'rtl' ? 'start' : 'end')) return '---:';
                     return '---';
                 });
                 lines.push('| ' + alignments.join(' | ') + ' |');
-                headerProcessed = true;
             }
-        });
+        }
 
         return lines.join('\n');
     }
@@ -313,26 +233,15 @@ class CopyManager {
      */
     destroyTableCopy() {
         this.tableCopyInitialized = false;
+        this.releaseTableControls();
+    }
 
-        if (this.tableObserver) {
-            this.tableObserver.disconnect();
-            this.tableObserver = null;
-        }
-
-        const style = document.getElementById('chatgpt-helper-table-copy-style');
-        if (style) style.remove();
-
-        // 清理所有注入的按钮
-        document.querySelectorAll('.chatgpt-helper-table-copy-btn').forEach(btn => {
-            if (!isInEditor(btn)) btn.remove();
-        });
-        document.querySelectorAll('.chatgpt-helper-table-container').forEach(container => {
-            if (!isInEditor(container)) container.classList.remove('chatgpt-helper-table-container');
-        });
-        // 同时清掉去重标记，下次 init 可重新注入
-        document.querySelectorAll('table[data-gh-table-btn]').forEach(table => {
-            if (!isInEditor(table)) delete table.dataset.ghTableBtn;
-        });
+    releaseTableControls() {
+        this.tableScope?.dispose();
+        this.tableScope = null;
+        this.tableMain = null;
+        for (const button of this.tableButtons.values()) button.remove();
+        this.tableButtons.clear();
     }
 
     /**

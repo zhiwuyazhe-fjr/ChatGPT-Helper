@@ -1289,7 +1289,7 @@ body[data-gh-mode="dark"] .heading-level-badge {
 /* 侧边按钮组 */
 .chatgpt-helper-quick-buttons {
     position: fixed !important;
-    right: 340px;
+    right: 8px;
     top: 50%;
     transform: translateY(-50%);
     display: flex !important;
@@ -1306,15 +1306,24 @@ body[data-gh-mode="dark"] .heading-level-badge {
     -webkit-backdrop-filter: blur(20px);
 }
 
-body[data-gh-mode="dark"] .chatgpt-helper-quick-buttons {
+body[data-gh-mode="dark"] .chatgpt-helper-quick-buttons:not(.minimized) {
     background: rgba(30, 41, 59, 0.3);
 }
 
-.chatgpt-helper-quick-buttons.collapsed {
-    right: 8px !important;
-    display: flex !important;
-    visibility: visible !important;
-    opacity: 1 !important;
+.chatgpt-helper-quick-buttons:not(.minimized) {
+    box-sizing: border-box;
+    max-height: calc(100% - 16px);
+    overflow-y: auto;
+    scrollbar-width: thin;
+}
+
+.chatgpt-helper-quick-buttons:not(.minimized)[data-dock-edge="left"] {
+    left: 8px;
+    right: auto;
+}
+
+.chatgpt-helper-quick-buttons:not(.minimized) > * {
+    flex-shrink: 0;
 }
 
 .chatgpt-helper-quick-buttons.hidden {
@@ -1326,17 +1335,24 @@ body[data-gh-mode="dark"] .chatgpt-helper-quick-buttons {
     display: none;
 }
 
-.chatgpt-helper-quick-buttons.minimized,
-body[data-gh-mode="dark"] .chatgpt-helper-quick-buttons.minimized {
-    right: auto !important;
+.chatgpt-helper-quick-buttons.minimized {
+    --gh-quick-bubble-width: 46px;
+    --gh-quick-bubble-height: 44px;
+    right: auto;
+    left: max(0px, calc(100% - var(--gh-quick-bubble-width)));
+    top: max(0px, calc((100% - var(--gh-quick-bubble-height)) * var(--gh-quick-bubble-position, 0.5)));
     transform: none;
-    width: 54px;
-    height: 54px;
+    width: var(--gh-quick-bubble-width);
+    height: var(--gh-quick-bubble-height);
     box-sizing: border-box;
-    padding: 0 !important;
-    border-radius: 50% !important;
-    background: var(--gh-bg) !important;
-    transition: left 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+    padding: 0;
+    background: transparent;
+    backdrop-filter: none;
+    transition: left 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.chatgpt-helper-quick-buttons.minimized[data-dock-edge="left"] {
+    left: 0;
 }
 
 .chatgpt-helper-quick-buttons.minimized.bubble-dragging { transition: none; }
@@ -1351,19 +1367,46 @@ body[data-gh-mode="dark"] .chatgpt-helper-quick-buttons.minimized {
     height: 100%;
     align-items: center;
     justify-content: center;
-    padding: 0;
-    border: 0;
-    border-radius: 50%;
-    background: transparent;
+    box-sizing: border-box;
+    padding: 0 0 0 2px;
+    border: 1px solid color-mix(in srgb, var(--gh-text), transparent 82%);
+    border-right: 0;
+    border-radius: 24px 0 0 24px;
+    background: color-mix(in srgb, var(--gh-panel-surface), var(--gh-text) 12%);
+    box-shadow: 0 2px 8px rgb(0 0 0 / 14%);
     cursor: grab;
     touch-action: none;
     user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 0.18s ease, border-radius 0.18s ease;
 }
 
-.chatgpt-helper-quick-bubble.dragging { cursor: grabbing; }
-.chatgpt-helper-quick-bubble:focus-visible { outline: 2px solid var(--gh-primary); outline-offset: 2px; }
+.chatgpt-helper-quick-buttons.minimized[data-dock-edge="left"] .chatgpt-helper-quick-bubble {
+    padding: 0 2px 0 0;
+    border-left: 0;
+    border-right: 1px solid color-mix(in srgb, var(--gh-text), transparent 82%);
+    border-radius: 0 24px 24px 0;
+}
+
+.chatgpt-helper-quick-buttons.minimized .chatgpt-helper-quick-bubble:hover {
+    background: color-mix(in srgb, var(--gh-panel-surface), var(--gh-primary) 20%);
+}
+
+.chatgpt-helper-quick-buttons.minimized.bubble-dragging .chatgpt-helper-quick-bubble {
+    border: 1px solid color-mix(in srgb, var(--gh-text), transparent 82%);
+    border-radius: 50%;
+    padding: 0;
+    cursor: grabbing;
+    transition: none;
+}
+
+.chatgpt-helper-quick-bubble:focus-visible {
+    outline: 2px solid var(--gh-focus-ring);
+    outline-offset: -2px;
+}
 @media (prefers-reduced-motion: reduce) {
-    .chatgpt-helper-quick-buttons.minimized { transition: none; }
+    .chatgpt-helper-quick-buttons.minimized,
+    .chatgpt-helper-quick-bubble { transition: none; }
 }
 
 .chatgpt-helper-quick-btn {
@@ -1432,6 +1475,32 @@ body[data-gh-mode="dark"] .chatgpt-helper-quick-btn:hover {
     height: 1px;
     background: var(--gh-border);
     margin: 4px 0;
+}
+
+.chatgpt-helper-table-copy-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    margin: 4px 0 4px auto;
+    padding: 0;
+    border: 1px solid var(--gh-control-border);
+    border-radius: 6px;
+    background: var(--gh-control-bg);
+    color: var(--gh-text-secondary);
+    cursor: pointer;
+}
+
+.chatgpt-helper-table-copy-btn:hover,
+.chatgpt-helper-table-copy-btn:focus-visible {
+    background: var(--gh-control-bg-hover);
+    color: var(--gh-text);
+}
+
+.chatgpt-helper-table-copy-btn:focus-visible {
+    outline: 2px solid var(--gh-focus-ring);
+    outline-offset: 2px;
 }
 
 /* 锚点标记 - 侧边小标记 */
@@ -3967,7 +4036,7 @@ body[data-gh-mode="dark"] .scroll-nav-container {
     font-weight: 600;
 }
 
-.chatgpt-helper-quick-buttons {
+.chatgpt-helper-quick-buttons:not(.minimized) {
     gap: 8px;
     padding: 7px;
     background: color-mix(in srgb, var(--gh-bg), transparent 10%);
@@ -3978,7 +4047,7 @@ body[data-gh-mode="dark"] .scroll-nav-container {
     -webkit-backdrop-filter: blur(18px) saturate(1.04);
 }
 
-body[data-gh-mode="dark"] .chatgpt-helper-quick-buttons {
+body[data-gh-mode="dark"] .chatgpt-helper-quick-buttons:not(.minimized) {
     background: color-mix(in srgb, var(--gh-bg), transparent 8%);
     border-color: var(--gh-panel-line);
     box-shadow: 0 14px 32px rgba(0, 0, 0, 0.36), 0 2px 8px rgba(0, 0, 0, 0.26);
@@ -5808,8 +5877,8 @@ body[data-gh-mode="dark"] .scroll-nav-container {
     background: var(--gh-control-bg) !important;
 }
 
-.chatgpt-helper-quick-buttons,
-body[data-gh-mode="dark"] .chatgpt-helper-quick-buttons {
+.chatgpt-helper-quick-buttons:not(.minimized),
+body[data-gh-mode="dark"] .chatgpt-helper-quick-buttons:not(.minimized) {
     gap: 8px;
     padding: 7px;
     background: color-mix(in srgb, var(--gh-panel-surface), transparent 8%) !important;

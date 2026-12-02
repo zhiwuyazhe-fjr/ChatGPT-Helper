@@ -1,4 +1,4 @@
-import { COLLAPSED_BUTTON_DEFS, DEFAULT_COLLAPSED_BUTTONS_ORDER, DEFAULT_SETTINGS, PANEL_WIDTH_MAX, PANEL_WIDTH_MIN, SETTING_KEYS, createDefaultPrompts, getExtensionRuntime, normalizeThemeConfig } from './10-base.js';
+import { COLLAPSED_BUTTON_DEFS, DEFAULT_COLLAPSED_BUTTONS_ORDER, DEFAULT_SETTINGS, PANEL_WIDTH_MAX, PANEL_WIDTH_MIN, SETTING_KEYS, clampNumber, createDefaultPrompts, getExtensionRuntime, normalizeThemeConfig } from './10-base.js';
 // Chrome Extension Content Script - ChatGPT Helper App Storage And Init
 
 
@@ -16,7 +16,7 @@ const normalizeCollapsedButtonsOrder = (value) => {
     const source = Array.isArray(value) ? value : [];
     const orderedIds = Array.from(new Set(source
         .map(item => item?.id)
-        .filter(id => COLLAPSED_BUTTON_DEFS[id])));
+        .filter(id => Object.hasOwn(COLLAPSED_BUTTON_DEFS, id))));
     DEFAULT_COLLAPSED_BUTTONS_ORDER.forEach((item) => {
         if (!orderedIds.includes(item.id)) orderedIds.push(item.id);
     });
@@ -82,6 +82,12 @@ export const StorageFeature = {
             pageWidth: { ...FIXED_PAGE_WIDTH_CONFIG },
             tabOrder: normalizeMainTabOrder(saved.tabOrder),
             collapsedButtonsOrder: normalizeCollapsedButtonsOrder(saved.collapsedButtonsOrder),
+            quickButtonsState: {
+                minimized: saved.quickButtonsState?.minimized === true,
+                edge: saved.quickButtonsState?.edge === 'left' ? 'left' : 'right',
+                position: Number.isFinite(saved.quickButtonsState?.position)
+                    ? clampNumber(saved.quickButtonsState.position, 0, 1) : 0.5
+            },
             anchorEnabled: true,
             themeEnabled: true,
             manualAnchorEnabled: true,
@@ -126,6 +132,7 @@ export const StorageFeature = {
             conversations: { enabled: true },
             tabOrder: [...normalized.tabOrder],
             collapsedButtonsOrder: normalized.collapsedButtonsOrder.map((item) => ({ ...item, enabled: true })),
+            quickButtonsState: normalized.quickButtonsState,
             themeMode: null,
             themeConfig: normalized.themeConfig,
             anchorEnabled: true,

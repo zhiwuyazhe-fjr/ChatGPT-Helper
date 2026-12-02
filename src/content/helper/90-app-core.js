@@ -42,13 +42,15 @@ class HelperCore {
             this.updateAnchorButton();
         });
         this.readingProgressManager = new ReadingProgressManager(this.settings, this.scrollManager, this.adapter, toast);
-        this.copyManager = new CopyManager(this.settings, toast, t);
+        this.copyManager = new CopyManager(this.settings, toast, t, this.adapter);
         this.tabRenameManager = new TabRenameManager(this.adapter, this.settings, toast);
         this.promptQuickMenu = new PromptQuickMenu({
             getPrompts: () => this.prompts,
             isEnabled: () => this.settings.promptQuickMenuEnabled !== false,
             t: key => this.t(key),
-            onInsert: prompt => this.usePrompt(prompt, { replaceComposer: true })
+            getComposer: () => this.adapter.findTextarea(),
+            insertPrompt: (text, options) => this.adapter.insertPrompt(text, options),
+            onInsert: (prompt, editor) => this.usePrompt(prompt, { editor })
         });
         this.messageSelectManager = new MessageSelectManager({ adapter: this.adapter, t: key => this.t(key), onToast: toast, onImageExport: () => this.openImageExport() });
         this.scrollLockManager = new ScrollLockManager(this.adapter);
@@ -90,6 +92,8 @@ class HelperCore {
         this.themeBackgroundRevision = (this.themeBackgroundRevision || 0) + 1;
         this.disposeExporter?.();
         this.scope.dispose();
+        this.quickButtonsGroup?.remove();
+        this.quickButtonsGroup = null;
         this.pageScope?.dispose();
         this.themeScope?.dispose();
         for (const key of ['tabSpacingObserver', 'panelSpacingObserver', 'headerSpacingObserver', 'scrollNavObserver', 'promptsResponsiveObserver']) {
@@ -97,6 +101,7 @@ class HelperCore {
         }
         this.themeObserver?.disconnect();
         this.stopThemeHostWatchdog();
+        this.clearThemeHostMarks();
         this.stopSystemThemeListener();
         this.closeThemeSettingsModal();
         this.closeAboutModal?.();

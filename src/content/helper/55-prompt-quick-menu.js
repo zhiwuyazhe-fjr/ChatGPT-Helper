@@ -10,13 +10,6 @@ import { createElement, createSvgIconNode, extractPromptVariables } from './10-b
 // 也不会出现"迟到的菜单凭空弹出"这类时序问题。
 
 
-const COMPOSER_SELECTORS = [
-    '#prompt-textarea',
-    'div[contenteditable="true"][role="textbox"]',
-    'textarea[data-id="root"]',
-    'textarea[placeholder*="Message"]',
-    'textarea[placeholder*="消息"]'
-];
 const TRIGGER_PREFIX = '//';
 const MAX_QUERY_LENGTH = 24;
 const MAX_VISIBLE_ITEMS = 9;
@@ -39,6 +32,8 @@ class PromptQuickMenu {
         this.getPrompts = config.getPrompts || (() => []);
         this.isEnabled = config.isEnabled || (() => true);
         this.onInsert = config.onInsert || (() => {});
+        this.getComposer = config.getComposer;
+        this.insertPrompt = config.insertPrompt;
         this.t = config.t || ((key) => key);
         this.menuEl = null;
         this.items = [];
@@ -48,9 +43,9 @@ class PromptQuickMenu {
         this.isOpen = false;
         // Esc 抑制：用户明确关闭后，同一轮 "//" 输入不再重开；
         // 文本离开触发态后抑制自动解除
-        this.suppressed = false;
+        this.suppressedComposer = null;
         this._started = false;
-        // 插入提示词产生的原生/合成 input 事件的重入抑制（见 replaceComposerText）
+        // Ignore input events emitted by our own insertion.
         this._suppressInput = false;
     }
 
@@ -79,7 +74,7 @@ class PromptQuickMenu {
         document.removeEventListener('keydown', this._onKeyDown, true);
         document.removeEventListener('mousedown', this._onMouseDown, true);
         window.removeEventListener('resize', this._onResize);
-        this.close();
+        this.resetContext();
     }
 
     destroy() {
@@ -91,28 +86,6 @@ class PromptQuickMenu {
     }
 
     // ==================== 事件处理 ====================
-
-    // 仅识别 ChatGPT 对话输入框，避免在页面其他 textarea/input 中误触发
-    isComposerEvent(e) {
-        const target = e.target;
-        if (!target || target.nodeType !== 1) return false;
-        if (target.id === 'prompt-textarea') return true;
-        if (target.matches && target.matches('div[contenteditable="true"][role="textbox"]')) return true;
-        if (target.matches && target.matches('textarea[data-id="root"]')) return true;
-        if (target.matches && target.matches('textarea[placeholder*="Message"]')) return true;
-        if (target.matches && target.matches('textarea[placeholder*="消息"]')) return true;
-        return false;
-    }
-
-    getComposer() {
-        for (const selector of COMPOSER_SELECTORS) {
-            const el = document.querySelector(selector);
-            if (el && el.offsetParent !== null) {
-                return el;
-            }
-        }
-        return null;
-    }
 
     getComposerTrigger(el) {
         if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
@@ -138,24 +111,18 @@ class PromptQuickMenu {
         if (e.isComposing) return; // IME 组合输入中不处理
         // 本模块自己派发的合成 input（插入提示词后）会重入这里：
         // 插入以 "//" 开头的提示词会被再次识别为触发态，菜单瞬间重弹、Enter 误插第二条
-        if (this._suppressInput) {
-            this._suppressInput = false;
-            return;
-        }
-        if (!this.isComposerEvent(e)) return;
-        this.composer = e.target;
-
-        const trigger = this.isEnabled()
-            ? this.getComposerTrigger(this.composer)
-            : null;
+        if (this._suppressInput || !this.isEnabled()) return;
+        const target = e.target;
+        if (!target?.matches?.('textarea, [contenteditable]')) return;
+        const trigger = this.getComposerTrigger(target);
 
         if (!trigger) {
-            // 离开触发态（包括单 "/"），解除 Esc 抑制
-            this.suppressed = false;
-            if (this.isOpen) this.close();
+            if (target === this.suppressedComposer) this.suppressedComposer = null;
+            if (target === this.composer) this.close();
             return;
         }
-        if (this.suppressed) return; // 用户按过 Esc，本轮不重开
+        if (target === this.suppressedComposer || target !== this.getComposer()) return;
+        this.composer = target;
         this.query = trigger.query;
         this.show();
     }
@@ -167,7 +134,7 @@ class PromptQuickMenu {
         if (e.isComposing || e.keyCode === 229) return;
         // 键盘劫持防线：焦点已不在输入框（侧栏搜索、设置面板输入等）时立即收起菜单并放行按键，
         // 否则菜单打开期间全页面的 Enter/Tab/方向键都会被吞掉
-        if (!this.isComposerEvent(e)) {
+        if (e.target !== this.composer || this.composer !== this.getComposer()) {
             this.close();
             return;
         }
@@ -190,7 +157,7 @@ class PromptQuickMenu {
         if (e.key === 'Escape') {
             // 不 stopPropagation：输入 "//" 必然先经过 "/" 态，ChatGPT 原生斜杠菜单此刻
             // 与本菜单并存，截断事件会让原生菜单需要按第二次 Esc 才能关闭
-            this.suppressed = true;
+            this.suppressedComposer = this.composer;
             this.close();
         }
     }
@@ -241,6 +208,12 @@ class PromptQuickMenu {
             this.menuEl.classList.remove('open');
         }
         this.isOpen = false;
+        this.composer = null;
+    }
+
+    resetContext() {
+        this.close();
+        this.suppressedComposer = null;
     }
 
     buildMenu() {
@@ -350,66 +323,22 @@ class PromptQuickMenu {
     insertActive() {
         const prompt = this.items[this.activeIndex];
         if (!prompt) return;
+        const composer = this.composer;
         this.close();
+        if (!composer || composer !== this.getComposer()) return;
         try {
-            this.onInsert(prompt);
+            this.onInsert(prompt, composer);
         } catch (e) {
             console.error('[ChatGPT Helper] 快速菜单插入失败:', e);
         }
     }
 
-    // 用最终内容替换输入框文本（删除 "//关键词" 后写入提示词）
-    // 注意：在 ProseMirror 等编辑器上 execCommand 可能返回 false 但内容实际已插入，
-    // 因此以 DOM 实际文本为准判断成败，绝不重复插入导致文字翻倍。
-    replaceComposerText(text) {
-        const el = this.composer && this.composer.isConnected
-            ? this.composer
-            : this.getComposer();
-        if (!el) return false;
-        const normalize = (s) => String(s || '').replace(/\s+/g, '');
+    applyPrompt(text, editor, replace = true) {
+        this._suppressInput = true;
         try {
-            el.focus();
-            if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
-                el.value = text;
-                this._suppressInput = true;
-                el.dispatchEvent(new Event('input', { bubbles: true }));
-                el.dispatchEvent(new Event('change', { bubbles: true }));
-                return true;
-            }
-
-            const selectAll = () => {
-                const selection = window.getSelection();
-                const range = document.createRange();
-                range.selectNodeContents(el);
-                selection.removeAllRanges();
-                selection.addRange(range);
-            };
-
-            selectAll();
-            // execCommand 会同步触发一个原生 input：抑制标志必须先于 execCommand 就位
-            this._suppressInput = true;
-            document.execCommand('insertText', false, text);
-
-            if (normalize(el.textContent) === normalize(text)) {
-                // 内容已就位（无论 execCommand 返回值如何）。
-                // 插入以 "//" 开头的提示词时，这次合成 input 会把自己重新带进触发态——再抑制一轮
-                this._suppressInput = true;
-                el.dispatchEvent(new Event('input', { bubbles: true }));
-                return true;
-            }
-
-            // 未生效：清空输入内容后交由调用方走 adapter.insertPrompt 兜底
-            try {
-                selectAll();
-                this._suppressInput = true;
-                document.execCommand('delete');
-            } catch (err) {
-                // ignore
-            }
-            return false;
-        } catch (e) {
-            console.error('[ChatGPT Helper] 替换输入框文本失败:', e);
-            return false;
+            return this.insertPrompt(text, { editor, replace });
+        } finally {
+            this._suppressInput = false;
         }
     }
 }

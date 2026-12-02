@@ -1,6 +1,7 @@
 import { copyTextToClipboard, createElement, createSvgIconNode } from './10-base.js';
 import { snapshotMessage } from './66-message-snapshot.js';
-import { isHelperMutation, isInEditor } from './15-runtime.js';
+import { RuntimeScope, isHelperMutation, isInEditor } from './15-runtime.js';
+import { CHAT_MESSAGE_SELECTOR } from './80-chatgpt-adapter.js';
 // Chrome Extension Content Script - ChatGPT Helper Message Select Manager
 // 支持勾选对话中的部分消息，悬浮工具条提供 MD/JSON/TXT 导出与复制
 
@@ -9,64 +10,36 @@ class MessageSelectManager {
     constructor(config = {}) {
         this.t = config.t || ((key) => key);
         this.showToast = config.onToast || ((msg) => {});
-        this.observer = null;
+        this.scope = null;
         this.adapter = config.adapter;
         this.onImageExport = config.onImageExport;
         this.listeners = new Set();
-        this.route = location.pathname;
-        this.main = this.adapter.getChatContainer();
+        this.route = null;
+        this.main = null;
         this.toolbar = null;
+        this.managedTurns = new Set();
         // 勾选时保存内容快照（纯数据，不持有 DOM 引用）：
         // 长对话被虚拟化回收后仍可导出，也不会造成内存泄漏
         this.selections = [];
-        this._syncTimer = null;
-        this._started = false;
     }
 
     start() {
-        if (this._started) return;
-        this._started = true;
-        this.syncTurns();
-        if (typeof MutationObserver === 'function') {
-            this.observer = new MutationObserver(records => {
-                if (records.some(record => !isInEditor(record.target) && !isHelperMutation(record))) this.scheduleSync();
-            });
-            this.observer.observe(document.body, {
-                childList: true,
-                subtree: true
-            });
-        }
+        if (!this.scope) this.refreshContext();
     }
 
     stop() {
-        if (!this._started) return;
-        this._started = false;
-        if (this.observer) {
-            this.observer.disconnect();
-            this.observer = null;
-        }
-        if (this._syncTimer) {
-            clearTimeout(this._syncTimer);
-            this._syncTimer = null;
-        }
+        if (!this.scope) return;
+        this.scope.dispose();
+        this.scope = null;
+        this.main = null;
         this.selections = [];
         this.removeToolbar();
-        document.querySelectorAll('.gh-msg-select-check').forEach((el) => el.remove());
-        document.querySelectorAll('.gh-msg-select-turn').forEach((el) => {
-            el.classList.remove('gh-msg-select-turn', 'gh-msg-selected');
-        });
-    }
-
-    scheduleSync() {
-        if (this._syncTimer) return;
-        this._syncTimer = setTimeout(() => {
-            this._syncTimer = null;
-            this.syncTurns();
-        }, 300);
+        for (const turn of this.managedTurns) this.removeTurnControls(turn);
+        this.managedTurns.clear();
     }
 
     findTurns() {
-        return this.adapter.getChatMessages().filter(message => ['user', 'assistant'].includes(this.adapter.getMessageRole(message)));
+        return this.adapter.getChatMessages(this.main).filter(message => ['user', 'assistant'].includes(this.adapter.getMessageRole(message)));
     }
 
     subscribe(listener) {
@@ -76,35 +49,60 @@ class MessageSelectManager {
 
     notify() { this.listeners.forEach(listener => listener()); }
 
-    refreshContext() {
-        if (this.route !== location.pathname || this.main !== this.adapter.getChatContainer()) {
-            this.route = location.pathname;
-            this.main = this.adapter.getChatContainer();
-            this.clearSelection();
+    refreshContext(main = this.adapter.getChatContainer()) {
+        const path = location.pathname;
+        if (this.scope && this.route === path && this.main === main) return;
+        this.scope?.dispose();
+        const scope = this.scope = new RuntimeScope();
+        this.route = path;
+        this.main = main;
+        this.clearSelection();
+        if (main) {
+            scope.observe(main, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: ['data-message-id', 'data-message-author-role', 'data-chatgpt-selection-message-id',
+                    'data-content-search-unit-key', 'data-chatgpt-search-unit-key', 'data-turn-key', 'data-turn',
+                    'data-testid', 'data-user-message-bubble', 'hidden', 'aria-hidden']
+            }, records => {
+                const needsSync = records.some(record => {
+                    if (isInEditor(record.target) || isHelperMutation(record)) return false;
+                    if (record.type === 'attributes') {
+                        return record.target.matches(CHAT_MESSAGE_SELECTOR) ||
+                            Boolean(record.target.querySelector(CHAT_MESSAGE_SELECTOR)) ||
+                            record.target.classList.contains('gh-msg-select-turn');
+                    }
+                    const hasMessage = node => node.nodeType === 1 &&
+                        (node.matches(CHAT_MESSAGE_SELECTOR) || node.querySelector(CHAT_MESSAGE_SELECTOR));
+                    return Array.from(record.addedNodes).some(hasMessage) ||
+                        Array.from(record.removedNodes).some(node => hasMessage(node) ||
+                            (this.managedTurns.has(record.target) && node.matches?.('.gh-msg-select-check')));
+                });
+                if (needsSync) scope.schedule('turns', () => this.syncTurns(), 120);
+            });
         }
         this.syncTurns();
-        this.notify();
     }
 
     syncTurns() {
-        // 选中状态保存在 selections 数组（纯数据），DOM 回收不影响已选项
-        if (!this._started) return;
-        if (this.route !== location.pathname || this.main !== this.adapter.getChatContainer()) {
-            this.route = location.pathname;
-            this.main = this.adapter.getChatContainer();
-            this.clearSelection();
+        const selectedIds = new Set(this.selections.map(item => item.id));
+        const turns = new Set(this.findTurns());
+        for (const turn of this.managedTurns) {
+            if (!turns.has(turn)) this.removeTurnControls(turn);
         }
-        const turns = this.findTurns();
-        turns.forEach((turn, order) => {
-            const id = this.adapter.getMessageIdentity(turn, order);
-            const selected = this.selections.some(item => item.id === id);
+        this.managedTurns = turns;
+        turns.forEach(turn => {
+            const selected = selectedIds.has(this.adapter.getMessageIdentity(turn));
             turn.classList.toggle('gh-msg-selected', selected);
             const existing = turn.querySelector(':scope > .gh-msg-select-check');
             if (existing) {
                 existing.classList.toggle('checked', selected);
-                existing.setAttribute('aria-pressed', String(selected));
+                if (existing.getAttribute('aria-pressed') !== String(selected)) {
+                    existing.setAttribute('aria-pressed', String(selected));
+                }
+                return;
             }
-            if (turn.querySelector(':scope > .gh-msg-select-check')) return;
             try {
                 turn.classList.add('gh-msg-select-turn');
                 const check = createElement('button', {
@@ -130,10 +128,17 @@ class MessageSelectManager {
         this.updateToolbar();
     }
 
+    removeTurnControls(turn) {
+        turn.querySelector(':scope > .gh-msg-select-check')?.remove();
+        turn.classList.remove('gh-msg-select-turn', 'gh-msg-selected');
+    }
+
     toggle(turn, check) {
+        this.refreshContext();
         const order = this.findTurns().indexOf(turn);
-        const message = snapshotMessage(this.adapter, turn, order);
-        const existingIndex = this.selections.findIndex(item => item.id === message.id);
+        if (order === -1) return;
+        const id = this.adapter.getMessageIdentity(turn);
+        const existingIndex = this.selections.findIndex(item => item.id === id);
         if (existingIndex !== -1) {
             this.selections.splice(existingIndex, 1);
             turn.classList.remove('gh-msg-selected');
@@ -142,7 +147,7 @@ class MessageSelectManager {
                 check.setAttribute('aria-pressed', 'false');
             }
         } else {
-            this.selections.push(message);
+            this.selections.push(snapshotMessage(this.adapter, turn, order));
             turn.classList.add('gh-msg-selected');
             if (check) {
                 check.classList.add('checked');
@@ -155,7 +160,8 @@ class MessageSelectManager {
 
     clearSelection() {
         this.selections = [];
-        document.querySelectorAll('.gh-msg-select-turn.gh-msg-selected').forEach((turn) => {
+        this.managedTurns.forEach(turn => {
+            if (!turn.classList.contains('gh-msg-selected')) return;
             turn.classList.remove('gh-msg-selected');
             const check = turn.querySelector(':scope > .gh-msg-select-check');
             if (check) {
@@ -172,7 +178,9 @@ class MessageSelectManager {
     collectSelectedMessages() {
         // Resolve mounted nodes again (streaming edits / branch replacement), retain snapshots
         // for virtualized nodes, and always export in conversation order.
-        const current = new Map(this.findTurns().map((node, order) => [this.adapter.getMessageIdentity(node, order), node]));
+        this.refreshContext();
+        if (this.selections.length === 0) return [];
+        const current = new Map(this.findTurns().map(node => [this.adapter.getMessageIdentity(node), node]));
         return this.selections.map(item => current.has(item.id) ? snapshotMessage(this.adapter, current.get(item.id), item.order) : item)
             .sort((a, b) => a.order - b.order);
     }
@@ -346,8 +354,8 @@ class MessageSelectManager {
         const toolbar = this.ensureToolbar();
         const countEl = toolbar.querySelector('.gh-msg-select-toolbar-count');
         if (countEl) {
-            countEl.textContent = (this.t('selectedMessagesCount') || '{count} selected')
-                .replace('{count}', String(count));
+            const label = (this.t('selectedMessagesCount') || '{count} selected').replace('{count}', String(count));
+            if (countEl.textContent !== label) countEl.textContent = label;
         }
         toolbar.classList.add('open');
     }

@@ -169,9 +169,13 @@ class OnboardingTour {
         if (this.step === 'prompts' || this.step === 'outline') return panel.querySelector(`#${this.step}-content.active`);
         if (this.step === 'organize') return panel.querySelector('#chatgpt-helper-tabs');
         if (this.step === 'panel') return this.app.isCollapsed
-            ? document.getElementById('quick-btn-panel') : panel.querySelector('#chatgpt-helper-resize-handle');
+            ? this.collapsedControl() : panel.querySelector('#chatgpt-helper-resize-handle');
         if (this.step === 'appearance') return panel.querySelector('#chatgpt-helper-settings-btn');
         return null;
+    }
+
+    collapsedControl() {
+        return document.getElementById(this.app.settings.quickButtonsState.minimized ? 'quick-btn-bubble' : 'quick-btn-panel');
     }
 
     position() {
@@ -251,7 +255,7 @@ class OnboardingTour {
         const equivalent = Array.from(this.app.panel?.querySelectorAll('button') || [])
             .find(button => button.textContent.trim() === this.initial.focusText);
         const focus = original?.isConnected ? original : equivalent || this.app.panel?.querySelector('#chatgpt-helper-settings-btn');
-        if (this.initial.collapsed) document.getElementById('quick-btn-panel')?.focus({ preventScroll: true });
+        if (this.initial.collapsed) this.collapsedControl()?.focus({ preventScroll: true });
         else focus?.focus({ preventScroll: true });
     }
 }

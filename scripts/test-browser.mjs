@@ -712,29 +712,43 @@ try {
     assert.equal(await page.locator('#quick-btn-panel').isVisible(),false);
     assert.match(await bubble.locator('img').getAttribute('src'), /icons\/logo\.svg/);
     const before=await bubble.boundingBox();
+    assert.equal(before.width,46);
+    assert.equal(before.height,44);
+    assert.equal(1440-before.x-before.width,0);
+    assert.equal(await bubble.evaluate(el=>getComputedStyle(el).borderTopRightRadius),'0px');
+    assert.equal(await bar.evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)');
+    await bubble.focus();
+    assert.equal(await bubble.evaluate(el=>el.matches(':focus')),true);
     await page.mouse.move(before.x+before.width/2,before.y+before.height/2);
-    await page.mouse.down();await page.mouse.move(220,180,{steps:5});await page.mouse.up();
-    await page.waitForFunction(() => Math.abs(document.querySelector('#chatgpt-helper-quick-buttons').getBoundingClientRect().left-8)<1);
+    await page.mouse.down();await page.mouse.move(220,180,{steps:5});
+    assert.equal(await bubble.evaluate(el=>getComputedStyle(el).borderTopRightRadius),'50%');
+    await page.mouse.up();
+    await page.waitForFunction(() => document.querySelector('#chatgpt-helper-quick-buttons').getBoundingClientRect().left===0);
     const after=await bubble.boundingBox();
-    assert.ok(Math.abs((await bar.boundingBox()).x-8)<1 && after.y < before.y-100, 'Drag should dock to the left edge');
+    assert.ok(after.x===0 && after.y < before.y-100, 'Drag should dock to the left edge');
+    assert.equal(await bubble.evaluate(el=>getComputedStyle(el).borderTopLeftRadius),'0px');
     assert.equal(await bubble.isVisible(),true,'Dragging must not expand the bar');
     await page.setViewportSize({width:390,height:500});
     const clamped=await bubble.boundingBox();
     assert.ok(clamped.x>=0 && clamped.y>=0 && clamped.x+clamped.width<=390 && clamped.y+clamped.height<=500);
-    assert.ok(Math.abs((await bar.boundingBox()).x-8)<1, 'Resize should retain the docked edge');
+    assert.equal(clamped.x,0,'Resize should retain the docked edge');
     await page.mouse.move(clamped.x+clamped.width/2,clamped.y+clamped.height/2);
     await page.mouse.down();await page.mouse.move(300,260,{steps:5});await page.mouse.up();
-    await page.waitForFunction(() => Math.abs(innerWidth-document.querySelector('#chatgpt-helper-quick-buttons').getBoundingClientRect().right-8)<1);
+    await page.waitForFunction(() => innerWidth===document.querySelector('#chatgpt-helper-quick-buttons').getBoundingClientRect().right);
     const right=await bar.boundingBox();
-    assert.ok(Math.abs(390-right.x-right.width-8)<1, 'Drag should dock to the right edge');
+    assert.equal(390-right.x-right.width,0,'Drag should dock to the right edge');
     await page.setViewportSize({width:1440,height:1000});
     await page.waitForFunction(() => {
       const rect=document.querySelector('#chatgpt-helper-quick-buttons').getBoundingClientRect();
-      return Math.abs(innerWidth-rect.right-8)<1;
+      return innerWidth===rect.right;
     });
     const resized=await bar.boundingBox();
-    assert.ok(Math.abs(1440-resized.x-resized.width-8)<1, 'Right dock should follow the viewport edge');
-    await bubble.click();
+    assert.equal(1440-resized.x-resized.width,0,'Right dock should follow the viewport edge');
+    const storedDock=(await getStorage()).chatgpt_settings.quickButtonsState;
+    assert.equal(storedDock.minimized,true);
+    assert.equal(storedDock.edge,'right');
+    assert.ok(storedDock.position>0.4 && storedDock.position<0.6);
+    await bubble.press('Enter');
     assert.equal(await page.locator('#quick-btn-panel').isVisible(),true);
     assert.equal(await bar.evaluate(el=>el.classList.contains('minimized')),false);
     assert.equal(await page.locator('#chatgpt-helper-right').evaluate(el=>el.classList.contains('collapsed')),true);
@@ -1040,6 +1054,85 @@ try {
   await test('rich-text drafts stay editable without injecting controls or redrawing pasted tables',async()=>{
     await withTourPage('composer-paste', { chatgpt_onboarding_done: true }, testComposerPaste);
   });
+  await test('shortcut dock restores after reload in a short light viewport', async () => {
+    await withTourPage('shortcut-dock', {
+      chatgpt_onboarding_done:true,
+      chatgpt_settings:{
+        defaultPanelState:false,
+        quickButtonsState:{minimized:true,edge:'left',position:0.3},
+        themeConfig:{appearanceMode:'light',presetKey:'original'}
+      }
+    }, async dockPage => {
+      const bubble=dockPage.locator('#quick-btn-bubble');
+      await bubble.waitFor();
+      const original=await bubble.boundingBox();
+      assert.equal(original.x,0);
+      assert.ok(Math.abs(original.y-(320-44)*0.3)<1);
+      await dockPage.reload();
+      await bubble.waitFor();
+      assert.deepEqual(await bubble.boundingBox(),original);
+      await dockPage.screenshot({path:join(output,'shortcut-dock-light.png')});
+      await bubble.press('Enter');
+      const group=dockPage.locator('#chatgpt-helper-quick-buttons');
+      assert.ok(await group.evaluate(el=>el.scrollHeight>el.clientHeight));
+      assert.equal(await dockPage.locator('#quick-btn-minimize').evaluate(el=>el.matches(':focus')),true);
+      await dockPage.locator('#quick-btn-panel').click();
+      assert.equal(await bubble.isVisible(),false);
+    },{viewport:{width:390,height:320},colorScheme:'light'});
+  });
+  await test('prompt insertion resolves the active editor immediately and preserves a textarea draft', async () => {
+    await withTourPage('composer-context', {chatgpt_onboarding_done:true}, async composerPage => {
+      const editor=composerPage.locator('[data-composer-markdown]');
+      await editor.waitFor();
+      const state=await composerPage.evaluate(() => {
+        const adapter=new window.__MY_EXT__.helper.ChatGPTAdapter();
+        const before=adapter.findTextarea();
+        before.textContent='旧会话草稿';
+        const previous=before.closest('main');
+        const active=document.createElement('main');
+        active.innerHTML='<textarea>当前草稿</textarea>';
+        active.dataset.appShellActivePage='true';
+        previous.dataset.appShellActivePage='false';
+        previous.after(active);
+        const textarea=active.querySelector('textarea');
+        const staleRejected=!adapter.insertPrompt('错误覆盖',{editor:before,replace:true});
+        const inserted=adapter.insertPrompt('新增提示词');
+        return {staleRejected,inserted,previous:before.textContent,current:textarea.value};
+      });
+      assert.deepEqual(state,{staleRejected:true,inserted:true,previous:'旧会话草稿',current:'当前草稿新增提示词'});
+      await composerPage.locator('main[data-app-shell-active-page="true"][data-gh-theme-host-main]').waitFor();
+      await composerPage.locator('textarea').fill('//精读');
+      await composerPage.locator('#chatgpt-helper-quick-menu.open').waitFor();
+      await composerPage.locator('textarea').press('Enter');
+      assert.ok((await composerPage.locator('textarea').inputValue()).includes('请作为严谨的研究助理'));
+      assert.equal(await editor.textContent(),'旧会话草稿');
+    });
+  });
+  await test('message selection scans on changed turns without rescanning streaming paragraphs or the sidebar', async () => {
+    await withTourPage('selection-scope', {chatgpt_onboarding_done:true}, async selectionPage => {
+      await selectionPage.locator('.gh-msg-select-check').first().waitFor({state:'attached'});
+      const irrelevantScans=await selectionPage.evaluate(async () => {
+        const prototype=window.__MY_EXT__.helper.MessageSelectManager.prototype;
+        const sync=prototype.syncTurns;
+        window.__selectionScans=0;
+        prototype.syncTurns=function() { window.__selectionScans++; return sync.call(this); };
+        const paragraph=document.querySelector('#modern-prose');
+        const sidebar=document.querySelector('#fixture-sidebar');
+        for (let index=0;index<30;index++) {
+          paragraph.append(document.createElement('span'));
+          sidebar.append(document.createElement('span'));
+        }
+        await new Promise(resolve=>setTimeout(resolve,350));
+        return window.__selectionScans;
+      });
+      assert.equal(irrelevantScans,0);
+      await selectionPage.locator('.modern-thread-shell').evaluate(thread => {
+        thread.insertAdjacentHTML('beforeend','<div id="fresh-turn" data-message-author-role="assistant">新增回复</div>');
+      });
+      await selectionPage.locator('#fresh-turn .gh-msg-select-check').waitFor({state:'attached'});
+      assert.equal(await selectionPage.evaluate(()=>window.__selectionScans),1);
+    });
+  });
   await test('copying a Markdown table preserves each formula once in its original cell',async()=>{
     await withFormulaPage('table',async formulaPage=>{
       await formulaPage.locator('.modern-thread-shell .chatgpt-helper-table-copy-btn').click();
@@ -1052,6 +1145,20 @@ try {
       ].join('\n');
       assert.equal(await formulaPage.evaluate(()=>navigator.clipboard.readText()),expected);
     },{enabled:false,html:createFormulaTableFixture()});
+  });
+  await test('each table in a shared container copies its own rows and survives replacement', async () => {
+    await withFormulaPage('shared-tables',async formulaPage => {
+      const buttons=formulaPage.locator('#shared-tables .chatgpt-helper-table-copy-btn');
+      await buttons.nth(1).waitFor();
+      await buttons.nth(0).click();
+      assert.equal(await formulaPage.evaluate(()=>navigator.clipboard.readText()),'| 第一张 |\n| --- |\n| A |');
+      await buttons.nth(1).click();
+      assert.equal(await formulaPage.evaluate(()=>navigator.clipboard.readText()),'| 第二张 |\n| --- |\n| B |');
+      await formulaPage.locator('#first-table').evaluate(table=>table.remove());
+      await formulaPage.waitForFunction(()=>document.querySelectorAll('#shared-tables .chatgpt-helper-table-copy-btn').length===1);
+      await buttons.click();
+      assert.equal(await formulaPage.evaluate(()=>navigator.clipboard.readText()),'| 第二张 |\n| --- |\n| B |');
+    },{enabled:false,html:'<div id="shared-tables"><table id="first-table"><tr></tr><tr><td>第一张</td></tr><tr><td>A</td></tr></table><table><tr><td>第二张</td></tr><tr><td>B</td></tr></table></div>'});
   });
   for(const [id,key] of [['formula-catalan','catalan'],['formula-fourth','fourth']]) {
     await test(`double-clicking ${key} glyph, fraction bar, numerator and denominator copies the complete KaTeX source`,async()=>{

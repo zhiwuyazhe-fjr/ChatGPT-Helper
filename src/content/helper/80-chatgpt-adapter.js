@@ -3,6 +3,13 @@ import { isInEditor } from './15-runtime.js';
 import { t } from './10-base.js';
 // Chrome Extension Content Script - ChatGPT Helper ChatGPT Adapter
 
+const MESSAGE_ROLES = '[data-message-author-role]';
+const MESSAGE_UNITS = '[data-content-search-unit-key], [data-chatgpt-search-unit-key]';
+const MESSAGE_SELECTION_ID = '[data-chatgpt-selection-message-id]';
+const MESSAGE_TURNS = '[data-testid^="conversation-turn-"], [data-turn="user"], [data-turn="assistant"]';
+const MESSAGE_NODES = `${MESSAGE_ROLES}, ${MESSAGE_UNITS}, ${MESSAGE_SELECTION_ID}, ${MESSAGE_TURNS}`;
+const CHAT_MESSAGE_SELECTOR = `${MESSAGE_NODES}, [data-user-message-bubble]`;
+const NON_COMPOSER = `[data-oai-writing-block-surface], [id^="chatgpt-helper"], [hidden], [inert], [aria-hidden="true"], ${CHAT_MESSAGE_SELECTOR}`;
 
 // ==================== ChatGPT 适配器 ====================
 class ChatGPTAdapter {
@@ -15,10 +22,9 @@ class ChatGPTAdapter {
         this.findTextarea();
     }
 
-    findTextarea() {
+    findTextarea(container = this.getChatContainer()) {
         this.textarea = null;
-        const container = this.getChatContainer();
-        if (!container) return;
+        if (!container) return null;
         // ChatGPT 的输入框选择器（按优先级）
         const selectors = [
             '[data-composer-markdown][contenteditable="true"]',
@@ -31,14 +37,16 @@ class ChatGPTAdapter {
             'textarea',
         ];
         for (const selector of selectors) {
-            const el = Array.from(container.querySelectorAll(selector)).find(element =>
-                !element.closest('[data-oai-writing-block-surface], [id^="chatgpt-helper"], [data-app-shell-active-page="false"], [hidden], [inert]') &&
-                element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden');
-            if (el) {
-                this.textarea = el;
-                return;
+            for (const element of container.querySelectorAll(selector)) {
+                if (element.closest(NON_COMPOSER) ||
+                    element.getClientRects().length === 0 || getComputedStyle(element).visibility === 'hidden') continue;
+                if (element.isContentEditable || element.matches('textarea:not(:disabled):not([readonly])')) {
+                    this.textarea = element;
+                    return element;
+                }
             }
         }
+        return null;
     }
 
     getSidebarContainer() {
@@ -166,13 +174,14 @@ class ChatGPTAdapter {
         return element;
     }
 
-    getCachedResponseContainer() {
+    getCachedResponseContainer(main) {
         if (!this.lastResponseContainer) {
             return null;
         }
 
-        const main = this.getChatContainer();
-        if (!main?.contains(this.lastResponseContainer) || !this.isScrollableCandidate(this.lastResponseContainer)) {
+        if (!main || this.lastScrollMain !== main ||
+            !(main.contains(this.lastResponseContainer) || this.lastResponseContainer.contains(main)) ||
+            !this.isScrollableCandidate(this.lastResponseContainer)) {
             this.lastResponseContainer = null;
             return null;
         }
@@ -180,56 +189,30 @@ class ChatGPTAdapter {
         return this.lastResponseContainer;
     }
 
-    insertPrompt(content) {
-        let editor = this.textarea;
-        if (!editor) {
-            this.findTextarea();
-            editor = this.textarea;
-            if (!editor) {
-                console.warn('[ChatGPT Helper] 未找到输入框');
-                return false;
-            }
-        }
-
-        // 验证元素仍在 DOM 中
-        if (!editor.isConnected) {
-            this.textarea = null;
-            this.findTextarea();
-            editor = this.textarea;
-            if (!editor) return false;
-        }
+    insertPrompt(content, { replace = false, editor: expectedEditor } = {}) {
+        const editor = this.findTextarea();
+        if (!editor || (expectedEditor && expectedEditor !== editor)) return false;
 
         try {
-            if (editor.contentEditable === 'true' || editor.getAttribute('contenteditable') === 'true') {
-                // contenteditable div
-                editor.focus();
-                const selection = window.getSelection();
-                const range = document.createRange();
-
-                // 选择所有内容
-                range.selectNodeContents(editor);
-                range.collapse(false); // 移动到末尾
-                selection.removeAllRanges();
-                selection.addRange(range);
-
-                // 插入文本
-                document.execCommand('insertText', false, content);
-
-                // 触发输入事件
+            editor.focus();
+            if (document.activeElement !== editor) return false;
+            if (editor.tagName === 'TEXTAREA') {
+                editor.setRangeText(content, replace ? 0 : editor.value.length, editor.value.length, 'end');
                 editor.dispatchEvent(new Event('input', { bubbles: true }));
                 editor.dispatchEvent(new Event('change', { bubbles: true }));
-            } else if (editor.tagName === 'TEXTAREA') {
-                // textarea
-                editor.focus();
-                editor.value = content;
-                editor.dispatchEvent(new Event('input', { bubbles: true }));
-                editor.dispatchEvent(new Event('change', { bubbles: true }));
-            } else {
-                // 降级方案：直接设置文本内容
-                editor.textContent = content;
-                editor.dispatchEvent(new Event('input', { bubbles: true }));
+                return true;
             }
-            return true;
+
+            // Use the browser editing operation so the host receives a native input event and retains undo.
+            const selection = window.getSelection();
+            const range = document.createRange();
+            range.selectNodeContents(editor);
+            if (!replace) range.collapse(false);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            const before = editor.textContent;
+            const applied = document.execCommand(replace && !content ? 'delete' : 'insertText', false, content);
+            return applied || editor.textContent !== before || (replace && before === content);
         } catch (e) {
             console.error('[ChatGPT Helper] 插入提示词失败:', e);
             return false;
@@ -237,11 +220,12 @@ class ChatGPTAdapter {
     }
 
     getResponseContainer() {
-        const cached = this.getCachedResponseContainer();
+        const main = this.getChatContainer();
+        const cached = this.getCachedResponseContainer(main);
         if (cached) return cached;
 
-        const main = this.getChatContainer();
-        const message = this.getChatMessages()[0];
+        this.lastScrollMain = main;
+        const message = this.getChatMessages(main)[0];
         let emptyScrollRoot = null;
         // Walk out from a message first: a scrollable code block is not the conversation.
         for (let element = message?.parentElement || main; element; element = element.parentElement) {
@@ -264,33 +248,28 @@ class ChatGPTAdapter {
         return page.scrollHeight > page.clientHeight ? page : emptyScrollRoot || page;
     }
 
-    getChatMessages() {
+    getChatMessages(container = this.getChatContainer()) {
         // Message discovery must not depend on whether the conversation is long enough to scroll.
-        const container = this.getChatContainer();
         if (!container) return [];
-        const legacy = '[data-message-author-role]';
-        const units = '[data-content-search-unit-key], [data-chatgpt-search-unit-key]';
-        const turns = '[data-testid^="conversation-turn-"], [data-turn="user"], [data-turn="assistant"]';
-        const selector = `${legacy}, ${units}, [data-chatgpt-selection-message-id], ${turns}, [data-user-message-bubble]`;
-        return Array.from(container.querySelectorAll(selector)).filter((message) => {
+        return Array.from(container.querySelectorAll(CHAT_MESSAGE_SELECTOR)).filter((message) => {
             if (isInEditor(message)) return false;
             if (message.closest('#chatgpt-helper-right, [data-gh-owned]')) return false;
             if (message.closest('[hidden], [aria-hidden="true"]')) return false;
             // Prefer the semantic message inside a turn, and avoid nested duplicates.
-            if (message.matches('[data-user-message-bubble]') && !message.matches(`${legacy}, ${units}, [data-chatgpt-selection-message-id], ${turns}`)) {
-                return !message.parentElement?.closest(selector) && !message.querySelector(legacy);
+            if (message.matches('[data-user-message-bubble]') && !message.matches(MESSAGE_NODES)) {
+                return !message.parentElement?.closest(CHAT_MESSAGE_SELECTOR) && !message.querySelector(MESSAGE_ROLES);
             }
             if (message.hasAttribute('data-message-author-role')) {
-                return !message.parentElement?.closest('[data-message-author-role]');
+                return !message.parentElement?.closest(MESSAGE_ROLES);
             }
-            if (message.matches(units)) {
-                return !message.querySelector(legacy) && !message.parentElement?.closest(units) && Boolean(this.getMessageRole(message));
+            if (message.matches(MESSAGE_UNITS)) {
+                return !message.querySelector(MESSAGE_ROLES) && !message.parentElement?.closest(MESSAGE_UNITS) && Boolean(this.getMessageRole(message));
             }
             if (message.matches('[data-chatgpt-selection-message-id]')) {
-                return !message.querySelector(legacy) && !message.parentElement?.closest(`${units}, ${legacy}, [data-chatgpt-selection-message-id]`);
+                return !message.querySelector(MESSAGE_ROLES) && !message.parentElement?.closest(`${MESSAGE_UNITS}, ${MESSAGE_ROLES}, ${MESSAGE_SELECTION_ID}`);
             }
-            return !message.querySelector(`${legacy}, ${units}, [data-chatgpt-selection-message-id], ${turns}`) &&
-                !message.parentElement?.closest(`${legacy}, ${units}, [data-chatgpt-selection-message-id]`) &&
+            return !message.querySelector(MESSAGE_NODES) &&
+                !message.parentElement?.closest(`${MESSAGE_ROLES}, ${MESSAGE_UNITS}, ${MESSAGE_SELECTION_ID}`) &&
                 Boolean(this.getMessageRole(message));
         });
     }
@@ -579,4 +558,4 @@ class ChatGPTAdapter {
     }
 }
 
-export { ChatGPTAdapter };
+export { ChatGPTAdapter, CHAT_MESSAGE_SELECTOR };
