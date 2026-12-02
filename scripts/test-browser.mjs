@@ -707,26 +707,37 @@ try {
       document.dispatchEvent(new MouseEvent('mouseup',{clientX:rect.x+300,clientY:rect.y+60,button:0,bubbles:true}));
     });
     const bar=page.locator('#chatgpt-helper-quick-buttons'), bubble=page.locator('#quick-btn-bubble');
+    const logo=bubble.locator('.chatgpt-helper-quick-bubble-logo');
+    const plate=() => bubble.evaluate(el=>{
+      const style=getComputedStyle(el,'::before');
+      return {left:style.borderTopLeftRadius,right:style.borderTopRightRadius,background:style.backgroundColor};
+    });
     await page.locator('#quick-btn-minimize').click();
     assert.equal(await bubble.isVisible(),true);
     assert.equal(await page.locator('#quick-btn-panel').isVisible(),false);
     assert.match(await bubble.locator('img').getAttribute('src'), /icons\/logo\.svg/);
     const before=await bubble.boundingBox();
-    assert.equal(before.width,46);
+    assert.equal(before.width,44);
     assert.equal(before.height,44);
     assert.equal(1440-before.x-before.width,0);
-    assert.equal(await bubble.evaluate(el=>getComputedStyle(el).borderTopRightRadius),'0px');
+    const restingPlate=await plate();
+    assert.equal(restingPlate.right,'0px');
     assert.equal(await bar.evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)');
-    await bubble.focus();
-    assert.equal(await bubble.evaluate(el=>el.matches(':focus')),true);
+    const restingLogo=await logo.boundingBox();
     await page.mouse.move(before.x+before.width/2,before.y+before.height/2);
+    const revealedLogo=await logo.boundingBox();
+    assert.ok(revealedLogo.x<restingLogo.x-12,'Hover should slide the cap and logo inward');
+    assert.notEqual((await plate()).background,restingPlate.background);
+    await page.mouse.move(revealedLogo.x+revealedLogo.width/2,revealedLogo.y+revealedLogo.height/2);
     await page.mouse.down();await page.mouse.move(220,180,{steps:5});
-    assert.equal(await bubble.evaluate(el=>getComputedStyle(el).borderTopRightRadius),'50%');
+    assert.equal((await plate()).right,'50%');
+    const draggingLogo=await logo.boundingBox();
+    assert.ok(Math.abs(draggingLogo.x+draggingLogo.width/2-220)<1,'The cap should stay under the pointer when it detaches');
     await page.mouse.up();
     await page.waitForFunction(() => document.querySelector('#chatgpt-helper-quick-buttons').getBoundingClientRect().left===0);
     const after=await bubble.boundingBox();
     assert.ok(after.x===0 && after.y < before.y-100, 'Drag should dock to the left edge');
-    assert.equal(await bubble.evaluate(el=>getComputedStyle(el).borderTopLeftRadius),'0px');
+    assert.equal((await plate()).left,'0px');
     assert.equal(await bubble.isVisible(),true,'Dragging must not expand the bar');
     await page.setViewportSize({width:390,height:500});
     const clamped=await bubble.boundingBox();
@@ -1079,6 +1090,49 @@ try {
       await dockPage.locator('#quick-btn-panel').click();
       assert.equal(await bubble.isVisible(),false);
     },{viewport:{width:390,height:320},colorScheme:'light'});
+  });
+  await test('shortcut hover slides from the left edge and the round cap stays detached until the snap finishes', async () => {
+    await withTourPage('shortcut-motion', {
+      chatgpt_onboarding_done:true,
+      chatgpt_settings:{
+        defaultPanelState:false,
+        quickButtonsState:{minimized:true,edge:'left',position:0.48},
+        themeConfig:{appearanceMode:'dark',presetKey:'original'}
+      }
+    }, async dockPage => {
+      await dockPage.emulateMedia({reducedMotion:'no-preference'});
+      const bubble=dockPage.locator('#quick-btn-bubble');
+      await bubble.waitFor();
+      const box=await bubble.boundingBox();
+      const y=box.y+box.height/2;
+      await dockPage.mouse.move(20,y);
+      await dockPage.waitForFunction(()=>document.querySelector('.chatgpt-helper-quick-bubble-logo').getBoundingClientRect().left===27);
+      // The visible plate extends outside the fixed 44px button box.
+      await dockPage.mouse.move(56,y);
+      assert.ok(await bubble.evaluate(el=>el.matches(':hover')));
+      await dockPage.screenshot({path:join(output,'shortcut-dock-hover.png')});
+      await dockPage.mouse.move(44,y);
+      await dockPage.mouse.down();
+      await dockPage.mouse.move(390,y,{steps:4});
+      await dockPage.evaluate(() => {
+        const bar=document.querySelector('#chatgpt-helper-quick-buttons');
+        const button=bar.querySelector('#quick-btn-bubble');
+        button.addEventListener('pointerup', () => {
+          window.__fixtureDockRelease={
+            animating:bar.getAnimations().length>0,
+            radius:getComputedStyle(button,'::before').borderTopRightRadius
+          };
+        },{once:true});
+      });
+      await dockPage.mouse.up();
+      const motion=await dockPage.evaluate(()=>window.__fixtureDockRelease);
+      assert.deepEqual(motion,{animating:true,radius:'50%'});
+      await dockPage.waitForFunction(()=>!document.querySelector('#chatgpt-helper-quick-buttons').classList.contains('bubble-snapping'));
+      assert.equal((await bubble.boundingBox()).x,376);
+      assert.equal(await bubble.evaluate(el=>getComputedStyle(el,'::before').borderTopRightRadius),'0px');
+      await dockPage.mouse.move(210,20);
+      await dockPage.screenshot({path:join(output,'shortcut-dock-rest.png')});
+    },{viewport:{width:420,height:620}});
   });
   await test('prompt insertion resolves the active editor immediately and preserves a textarea draft', async () => {
     await withTourPage('composer-context', {chatgpt_onboarding_done:true}, async composerPage => {

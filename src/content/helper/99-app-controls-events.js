@@ -168,7 +168,8 @@ export const ControlsFeature = {
             id: 'quick-btn-bubble', className: 'chatgpt-helper-quick-bubble', type: 'button',
             title: this.t('expandQuickButtons'), 'aria-label': this.t('expandQuickButtons')
         });
-        bubble.appendChild(createHelperLogoNode({ size: 34 }));
+        const bubbleLogo = createHelperLogoNode({ size: 34, className: 'chatgpt-helper-quick-bubble-logo' });
+        bubble.appendChild(bubbleLogo);
         btnGroup.appendChild(bubble);
         document.body.appendChild(btnGroup);
 
